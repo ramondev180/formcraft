@@ -1,6 +1,6 @@
 # Formcraft — Complete Usage Guide
 
-Formcraft is a Django-inspired, declarative form library for Laravel. You
+Formcraft is a declarative form library for Laravel. You
 declare a form's fields once as a PHP class, and Formcraft handles HTML
 rendering, server-side validation, theming (Bootstrap/Tailwind/your own),
 file uploads, model binding, repeated field groups, and multi-step wizards.
