@@ -162,6 +162,7 @@ abstract class FieldStructure
             $otherInputProps["thumbnail"] = $inputProps["thumbnail"];
             $otherInputProps["accepts"] = $inputProps["accepts"] ?? null;
             $otherInputProps["fileType"] = $inputProps["fileType"];
+            $otherInputProps["multiple"] = $inputProps["multiple"];
         }
         if ($isChoiceType) {
             $otherInputProps["is_checked"] = $isChecked;
