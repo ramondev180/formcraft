@@ -33,7 +33,10 @@ trait FieldValidator
         if ($inputProps["multiple"] ?? false) {
             $rules['u'] = [...$rules['u'], ...$inputProps['validateRule'] ?? []];
         } elseif (($inputProps["valueType"] ?? null) === "array") {
-            $rules['g'] = [...$inputProps['validateRule'] ?? [], "array"];
+            // "min"/"minLength" and "max"/"maxLength" on an array-typed GroupField
+            // constrain the *number of items* in the array (Laravel's "array" rule
+            // combined with "min:"/"max:" validates the count, not string length).
+            $rules['g'] = [...$rules['g'], ...$inputProps['validateRule'] ?? [], "array"];
             $rules['u'] = ["33"];
         } else {
             $rules['g'] = [...$rules['g'], ...$inputProps['validateRule'] ?? []];
@@ -53,8 +56,58 @@ trait FieldValidator
         }
 
         $attributeNames = [];
-        if (!empty($inputProps['validateMessageAttribute'])) {
-            $attributeNames = [$inputKey => $inputProps['validateMessageAttribute']];
+        $attr = $inputProps['validateMessageAttribute'] ?? null;
+        $isMultiple = $childrenKey !== $inputKey; // e.g. 'photo[]' -> childrenKey 'photo.*'
+
+        if (!empty($attr)) {
+            if (is_callable($attr)) {
+                // Callable form: fn(int $index): string — called once per submitted
+                // item, so each one gets its own name in messages. e.g.
+                // fn ($i) => "Photo " . ($i + 1) turns "photo.0" into "Photo 1"
+                // instead of the raw index Laravel would otherwise show.
+                $items = $inputInfo['inputData'][$inputKey] ?? [];
+                $attributeNames[$inputKey] = $attr(0);
+
+                if ($isMultiple) {
+                    $attributeNames[$childrenKey] = $attr(0); // wildcard fallback for any item not enumerated below
+                    foreach (array_keys($items) as $index) {
+                        $attributeNames[$inputKey . '.' . $index] = $attr($index);
+                    }
+                }
+            } else {
+                // Plain string form: same name everywhere for this field.
+                $attributeNames[$inputKey] = $attr;
+
+                // Multiple-value fields (multiple: true inputs, e.g. an ImageField with
+                // 'photo[]') validate each item under the wildcard "<inputKey>.*" key.
+                // Reuse the same friendly name there so per-item messages (e.g. a file
+                // size/type error on one upload) don't fall back to "photo.0".
+                if ($isMultiple) {
+                    $attributeNames[$childrenKey] = $attr;
+                }
+            }
+        }
+
+        // Array-typed GroupFields validate each child under "<inputKey>.<childKey>"
+        // (see getFieldArrayValidationRules()) and every item as a whole under
+        // "<inputKey>.*" (see applyRuleToFields below). Give both a friendly name:
+        // the group's own validateMessageAttribute covers the "<inputKey>.*" rules
+        // (a callable works the same way as above, indexed per row), and each child
+        // field's own validateMessageAttribute (set the normal way, e.g.
+        // $f->CharField(validateMessageAttribute: 'City')) covers its rules.
+        if (($inputProps["valueType"] ?? null) == "array") {
+            if (!empty($attr)) {
+                if (is_callable($attr)) {
+                    $items = $inputInfo['inputData'][$inputKey] ?? [];
+                    $attributeNames[$inputKey . ".*"] = $attr(0);
+                    foreach (array_keys($items) as $index) {
+                        $attributeNames[$inputKey . '.' . $index] = $attr($index);
+                    }
+                } else {
+                    $attributeNames[$inputKey . ".*"] = $attr;
+                }
+            }
+            $attributeNames = [...$attributeNames, ...$this->getFieldArrayAttributeNames($inputProps["fields"] ?? [], $inputKey)];
         }
 
         $validate = Validator::make($inputInfo['inputData'], $validationRules, $inputProps['validateMessageRule'] ?? [], $attributeNames);
@@ -98,6 +151,35 @@ trait FieldValidator
         }
 
         return $rules;
+    }
+
+    /**
+     * Build a "<childKey>" => "Friendly Name" map for an array-typed group's
+     * children, using the exact same key format as
+     * getFieldArrayValidationRules() (so every generated validation rule key
+     * has a matching attribute-name entry when one was provided). Recurses
+     * into nested array-typed groups the same way that method does. Only
+     * children that were actually given a validateMessageAttribute are
+     * included; everything else falls back to Laravel's default
+     * (the key, prettified).
+     */
+    public function getFieldArrayAttributeNames($fields, $inputKey)
+    {
+        $names = [];
+
+        foreach ($fields as $key => $field) {
+            $childKey = $inputKey . "." . $key;
+
+            if (!empty($field->props['validateMessageAttribute'])) {
+                $names[$childKey] = $field->props['validateMessageAttribute'];
+            }
+
+            if (($field->props["valueType"] ?? null) == "array") {
+                $names = [...$names, ...$this->getFieldArrayAttributeNames($field->props["fields"] ?? [], $childKey)];
+            }
+        }
+
+        return $names;
     }
 
     /**
@@ -148,6 +230,16 @@ trait FieldValidator
             }
             if (in_array($key, ["max", "maxLength"])) {
                 $rule[$bucket][] = "max:" . $value;
+            }
+            // minFiles/maxFiles (FileField/ImageField with multiple: true) constrain
+            // the *number of uploaded files*, so - unlike min/max, which constrain each
+            // file's size and therefore follow the field into the 'u' (per-item) bucket
+            // once "multiple" flips it - these always land in 'g', the array's own key.
+            if ($key == "minFiles") {
+                $rule['g'][] = "min:" . $value;
+            }
+            if ($key == "maxFiles") {
+                $rule['g'][] = "max:" . $value;
             }
         }
 

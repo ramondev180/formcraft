@@ -189,7 +189,7 @@ the ones you need — all have sensible defaults):
 | `validate` | `callable(ObjectClass $submittedData): true\|string` | `null` | Custom validation callback; return `true` to pass or an error string to fail |
 | `validateRule` | array | `[]` | Extra Laravel validation rule strings/objects appended to the auto-generated rules |
 | `validateMessageRule` | array | `[]` | Custom Laravel validation *messages*, passed straight to `Validator::make()` |
-| `validateMessageAttribute` | string | `null` | Custom `:attribute` name used inside validation messages |
+| `validateMessageAttribute` | string\|callable | `null` | Custom `:attribute` name used inside validation messages. For a `multiple: true` field (e.g. `'photo[]' => $f->ImageField(multiple: true, ...)`) a plain string covers both the field's own key and the per-item wildcard rules. Pass a `fn (int $index): string` instead to name each item individually — e.g. `fn ($i) => 'Photo ' . ($i + 1)` turns the default `photo.0` into `Photo 1`, `photo.1` into `Photo 2`, and so on, based on how many items were actually submitted. |
 
 ### Type-specific options
 
@@ -215,7 +215,12 @@ the ones you need — all have sensible defaults):
 - `multiple` (bool) — allow multiple files.
 - `accepts` (array) — HTML `accept` list (e.g. `['.pdf', '.docx']`).
 - `fileMimes` (array) — adds a Laravel `mimes:` validation rule.
-- `min` / `max` — min/max validation for the value.
+- `min` / `max` — min/max validation for **each file's size**, in kilobytes
+  (Laravel's file-size rule). With `multiple: true` this still applies per
+  file, not to how many files were uploaded.
+- `minFiles` / `maxFiles` — only meaningful with `multiple: true`; validates
+  the **number of files uploaded** (Laravel's `array` rule combined with
+  `min:`/`max:`), separate from `min`/`max` above.
 - `uploadTo` (string, default `'upload'`) — destination directory.
 - `imageSize` (string, e.g. `"800x800"`) — resize dimensions (images only).
 - `thumbnail` (string, e.g. `"150x150"`) — also generate a thumbnail (images only).
@@ -241,6 +246,42 @@ the ones you need — all have sensible defaults):
   and `accepts`/`fileMimes` default to common image extensions
   (`jpg, jpeg, png, gif, webp, bmp`) unless you pass your own `accepts`.
 
+Example — a multi-photo upload capped at 4 files, 2 required minimum, each
+up to 2MB, with a friendly attribute name in every validation message:
+
+```php
+'photo[]' => $f->ImageField(
+    multiple: true,
+    minFiles: 2,
+    maxFiles: 4,
+    max: 2048, // KB, per file
+    validateMessageAttribute: 'Photos',
+),
+```
+
+The `[]` suffix on the field key is what tells the browser to submit
+multiple files under the same name; internally Formcraft strips it, so
+`$form->values()->photo` and error messages both refer to the field as
+`photo`, not `photo[]`.
+
+Want each photo named individually instead of one shared name (so a
+message reads "Photo 2 must be an image" rather than "Photos must be an
+image")? Pass a callable instead of a string — it's called once per
+submitted file with that file's index:
+
+```php
+'photo[]' => $f->ImageField(
+    multiple: true,
+    maxFiles: 4,
+    validateMessageAttribute: fn (int $index) => 'Photo ' . ($index + 1),
+),
+```
+
+This turns the default `photo.0` / `photo.1` / ... keys Laravel would
+otherwise show into `Photo 1` / `Photo 2` / ... in every message for that
+item. It works the same way on an array-typed `GroupField`'s own
+`validateMessageAttribute` (naming each row, e.g. "Row 1", "Row 2").
+
 **`GroupField`**
 - `fields` (array) — child fields, built the same way as top-level `setFields()`.
 - `valueType` (string, default `"all"`) —
@@ -252,6 +293,18 @@ the ones you need — all have sensible defaults):
     composite single-value widgets).
 - `applyRuleToFields` (array) — extra validation rules applied to every
   child when `valueType` is `"array"` (as `"key.*"` rules).
+- `minLength` / `maxLength` (int) — only meaningful when `valueType` is
+  `"array"`; validates the **number of items** in the array (Laravel's
+  `min:`/`max:` combined with `array`), not the length of any single value.
+  Use this for things like "add between 1 and 5 line items".
+- `validateMessageAttribute` (string) — the friendly name used in place of
+  the raw key in validation messages. For `valueType: "array"` groups this
+  covers both the group's own key (`"items"`) and the per-item wildcard rules
+  from `applyRuleToFields` (`"items.*"`). To rename an individual **child**
+  field's key in messages (e.g. `"items.name"` → `"Item name"`), set
+  `validateMessageAttribute` on that child field itself, the normal way
+  (`$f->CharField(validateMessageAttribute: 'Item name')`) — it's picked up
+  automatically, including for nested groups.
 - `groundName` — internal; lets nested groups compute dotted array names correctly.
 
 ---
@@ -519,10 +572,15 @@ an array of child arrays:
 
 ```php
 'items' => $f->GroupField(valueType: 'array', fields: [
-    'name'  => $f->CharField(),
+    'name'  => $f->CharField(validateMessageAttribute: 'Item name'),
     'qty'   => $f->IntegerField(min: 1),
-], applyRuleToFields: ['required']),
+], applyRuleToFields: ['required'], minLength: 1, maxLength: 5, validateMessageAttribute: 'Line items'),
 ```
+
+Here, `minLength`/`maxLength` cap the number of rows (1 to 5 items), and
+`validateMessageAttribute` renames `"items"`/`"items.*"` to "Line items" in
+error messages, while the `name` field's own `validateMessageAttribute`
+renames just `"items.name"` to "Item name".
 
 Validation rules for array-typed groups are generated per index
 automatically (`items.*.name`, `items.*.qty`), and `values()`/`save()`
